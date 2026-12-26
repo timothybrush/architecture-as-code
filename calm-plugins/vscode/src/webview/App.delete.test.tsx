@@ -833,7 +833,7 @@ describe('App: an edit that would fail the schema', () => {
         act(() => useCanvasStore.setState({ schemaOptions: { ref: $schema, localSchemas: [noRelationships] } }));
     };
 
-    afterEach(() => useCanvasStore.setState({ schemaOptions: { localSchemas: [] }, rejectedEdit: null }));
+    afterEach(() => useCanvasStore.setState({ schemaOptions: { localSchemas: [] }, rejectedEdit: null, layoutNotSaved: false }));
 
     it('is not written, is removed from the canvas, and says why', () => {
         openWithLocalSchema({ $schema, nodes: [node('a'), node('b')], relationships: [] });
@@ -842,6 +842,22 @@ describe('App: an edit that would fail the schema', () => {
         expect(saves()).toHaveLength(0);
         expect(flow.edges).toHaveLength(0);
         expect(document.querySelector('[role="alert"]')?.textContent).toContain('Change not made');
+    });
+
+    it('is written without the layout when only the layout breaks the schema, and says so', () => {
+        const noLayout = { $id: $schema, type: 'object', properties: { metadata: { not: { required: ['_layout'] } } } };
+        open({ $schema, nodes: [node('a'), node('b')], relationships: [] });
+        act(() => useCanvasStore.setState({ schemaOptions: { ref: $schema, localSchemas: [noLayout] } }));
+        connect();
+
+        expect(saves()).toHaveLength(1);
+        expect(saves()[0].relationships).toHaveLength(1);
+        expect(saves()[0].metadata?._layout).toBeUndefined();
+        act(() => flow.onNodesChange([{ id: 'a', type: 'position', position: { x: 400, y: 400 }, dragging: false }]));
+        act(() => flow.onNodeDragStop({}, flow.nodes.find((n) => n.id === 'a')!));
+        act(() => vi.runAllTimers());
+        expect(saves()).toHaveLength(1);
+        expect(document.querySelector('[role="alert"]')?.textContent).toContain('Layout not saved');
     });
 
     // The host has not answered the request for the schemas of the document
@@ -938,5 +954,71 @@ describe('App: an edit that would fail the schema', () => {
 
         expect(saves()).toHaveLength(1);
         expect(document.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    // The canvas draws the document with `_layout`, which the file does not have and this schema rejects
+    it('refuses a pattern that the file cannot record, although the drawing already fails the schema', () => {
+        const ownerOnly = { $id: $schema, type: 'object', properties: { metadata: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { owner: {} } } } } };
+        open({ $schema, nodes: [node('a')], relationships: [], metadata: [{ owner: 'team' }] });
+        act(() => useCanvasStore.setState({ schemaOptions: { ref: $schema, localSchemas: [ownerOnly] } }));
+
+        act(() => openPatternPicker.emit('apply'));
+        act(() => applyPattern({ nodes: [node('from-pattern')], relationships: [] }, 'p1'));
+        act(() => vi.runAllTimers());
+
+        expect(saves()).toHaveLength(0);
+        expect(document.querySelector('[role="alert"]')?.textContent).toContain('Change not made');
+    });
+});
+
+describe('App: list metadata in a document that names a pattern', () => {
+    const $schema = 'https://example.com/pattern.json';
+    const file = (metadata: unknown) => ({ $schema, nodes: [node('a'), node('b')], relationships: [], metadata });
+    const move = () => {
+        act(() => flow.onNodesChange([{ id: 'a', type: 'position', position: { x: 400, y: 400 }, dragging: false }]));
+        act(() => flow.onNodeDragStop({}, flow.nodes.find((n) => n.id === 'a')!));
+        act(() => vi.runAllTimers());
+    };
+    const notice = () => document.querySelector('[role="alert"]')?.textContent ?? '';
+
+    afterEach(() => useCanvasStore.setState({ rejectedEdit: null, layoutNotSaved: false }));
+
+    it('gets no layout when a node moves, and says so', () => {
+        open(file([{ owner: 'team' }]));
+        move();
+
+        expect(saves()).toHaveLength(0);
+        expect(notice()).toContain('Layout not saved');
+    });
+
+    it('gets the model edit without a layout when a node is deleted', () => {
+        open(file([{ owner: 'team' }]));
+        deleteDrawings(['a']);
+
+        expect(saves().at(-1).nodes).toEqual([node('b')]);
+        expect(saves().at(-1).metadata).toEqual([{ owner: 'team' }]);
+        expect(notice()).toContain('Layout not saved');
+    });
+
+    it.each([
+        ['a list', [{ owner: 'team' }], [{ owner: 'team', patterns: ['p1'] }], false],
+        ['an empty list', [], [{ patterns: ['p1'] }], true],
+    ])('records an applied pattern without a layout in %s', (_form, metadata, written, told) => {
+        open(file(metadata));
+        act(() => openPatternPicker.emit('apply'));
+        act(() => applyPattern({ nodes: [node('from-pattern')], relationships: [] }, 'p1'));
+        act(() => vi.runAllTimers());
+
+        expect(saves()[0].nodes).toHaveLength(3);
+        for (const saved of saves()) expect(saved.metadata).toEqual(written);
+        // A list with items gets no layout from a pattern, so there is nothing to tell
+        if (told) expect(notice()).toContain('Layout not saved');
+    });
+
+    it('updates a layout that the file has', () => {
+        open(file([{ _layout: { a: { x: 0, y: 0 }, b: { x: 200, y: 0 } } }]));
+        move();
+
+        expect(saves().at(-1).metadata[0]._layout.a).toEqual({ x: 400, y: 400 });
     });
 });
