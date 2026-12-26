@@ -23,6 +23,8 @@ module.exports = {
         '@docusaurus/theme-mermaid',
     ],
     markdown: {
+        // Plain Markdown for .md pages: as MDX, a {...} in CALM text would run as JavaScript.
+        format: 'detect',
         mermaid: true,
         hooks: {
             onBrokenMarkdownLinks: 'warn'
