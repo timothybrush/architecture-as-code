@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Odd minor versions (e.g. 0.9.x) are published as pre-releases.
 
+## [0.9.17](https://github.com/finos/architecture-as-code/compare/vscode-v0.9.16...vscode-v0.9.17) (2027-01-02)
+
+### 🚀 Features
+
+* **vscode:** apply a pattern's $ref to a node Standard ([#4408](https://github.com/finos/architecture-as-code/issues/4408)) ([05a280d](https://github.com/finos/architecture-as-code/commit/05a280d51be640763c10e012730cb326bfd51d3d))
+* **vscode:** Create Node writes a node Standard ([#4407](https://github.com/finos/architecture-as-code/issues/4407)) ([2c2545e](https://github.com/finos/architecture-as-code/commit/2c2545e9d025629ab2516ccea64c2707396a5bbc))
+* **vscode:** link a node to its workspace definition with definition-id ([#4401](https://github.com/finos/architecture-as-code/issues/4401)) ([cb6f1d7](https://github.com/finos/architecture-as-code/commit/cb6f1d7b627029c9b1e654fbd7f0bc658ec0608f))
+* **vscode:** list node Standards in the palette ([#4400](https://github.com/finos/architecture-as-code/issues/4400)) ([ac8beb2](https://github.com/finos/architecture-as-code/commit/ac8beb21a9d73a2c7542bc33dc2ed38619ef018e))
+* **vscode:** name a Standard's folder and variant in definition-id ([#4402](https://github.com/finos/architecture-as-code/issues/4402)) ([38d29e5](https://github.com/finos/architecture-as-code/commit/38d29e5d4a0e57a792a31a6ba5e6ad199802c7e2))
+* **vscode:** open a node's CALM Hub Standard read-only ([#4404](https://github.com/finos/architecture-as-code/issues/4404)) ([4aed192](https://github.com/finos/architecture-as-code/commit/4aed1921aa958f89bd5fcb97d249769bd87db384))
+* **vscode:** read a CALM Hub URL in definition-id ([#4403](https://github.com/finos/architecture-as-code/issues/4403)) ([9cdb30c](https://github.com/finos/architecture-as-code/commit/9cdb30cf254c95c402673ead5b84a17bba5e47aa))
+
+### 🐛 Bug Fixes
+
+* **vscode:** do not fail on a control requirement that is not valid ([#4394](https://github.com/finos/architecture-as-code/issues/4394)) ([7771801](https://github.com/finos/architecture-as-code/commit/7771801d9f7ce72101d29f843482c037dcbcd39c))
+* **vscode:** drop the standard node that was dragged ([#4389](https://github.com/finos/architecture-as-code/issues/4389)) ([d218984](https://github.com/finos/architecture-as-code/commit/d2189847b484b169d667257f85aa64346c9cb9bb)), closes [#4287](https://github.com/finos/architecture-as-code/issues/4287)
+* **vscode:** palette warnings, colour reset and Export Bundle message ([#4405](https://github.com/finos/architecture-as-code/issues/4405)) ([e74c540](https://github.com/finos/architecture-as-code/commit/e74c5404886b7fc0fe5c549000ec7287452f9d93))
+* **vscode:** write a valid pattern for empty lists and null items ([#4412](https://github.com/finos/architecture-as-code/issues/4412)) ([0c39bcb](https://github.com/finos/architecture-as-code/commit/0c39bcb910626fc883c441c36397b2bf7943950d)), closes [#4295](https://github.com/finos/architecture-as-code/issues/4295)
+
 ## [0.9.16](https://github.com/finos/architecture-as-code/compare/vscode-v0.9.15...vscode-v0.9.16) (2026-12-31)
 
 ### 🐛 Bug Fixes
