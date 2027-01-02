@@ -1338,3 +1338,75 @@ describe('App: a drop from the palette', () => {
         expect(membersOfK()).toEqual(['deployed-in:2']);
     });
 });
+
+describe('a control requirement that the canvas has read', () => {
+    const control = { description: 'Auth', requirements: [{ 'requirement-url': 'security:controls:auth@1', config: {} }] };
+    const required = { 'control-id': 'auth', name: 'Auth', description: 'Only listed' };
+    const controlled = (id: string) => ({ ...node(id), controls: { 'security--auth': control } });
+    const shown = () => flow.nodes.flatMap((n) => {
+        const controls = (n.data as any).controls;
+        return controls ? [controls['security--auth'].requirements[0].config] : [];
+    });
+    const asked = () => posted.filter((m) => m.type === 'requestControlResolve').length;
+    const send = (data: object) => {
+        act(() => window.dispatchEvent(new MessageEvent('message', { data })));
+        act(() => vi.advanceTimersByTime(1000));
+    };
+    /** As `open`, but the host has not read the requirement. A write waits for the schemas. */
+    const openAndWait = (arch: object) => {
+        (window as unknown as { __INITIAL_CALM_JSON__?: string }).__INITIAL_CALM_JSON__ = JSON.stringify(arch);
+        const el = document.createElement('div');
+        document.body.appendChild(el);
+        posted.length = 0;
+        act(() => {
+            root = createRoot(el);
+            root.render(<App />);
+        });
+        act(() => vi.advanceTimersByTime(10));
+        send({ type: 'schemasResult', requestId: schemaRequests.at(-1)!.requestId, localSchemas: [] });
+    };
+    const reply = () => send({
+        type: 'controlResolveResult', requestId: posted.find((m) => m.type === 'requestControlResolve')!.requestId, ok: true, warnings: [],
+        parsed: { identity: { controlId: 'auth', name: 'Auth', description: 'Only listed' }, properties: {}, schema: {} },
+    });
+
+    beforeEach(async () => {
+        (await import('./stores/canvas-store')).useCanvasStore.setState({ resolvedRequirements: {} });
+    });
+
+    it('fills the next node that a drop makes, without another read', () => {
+        openAndWait({ nodes: [node('svc'), node('other')], relationships: [] });
+        send({ type: 'standardNodesLoaded', nodes: [{ id: 'gw', name: 'Gw', nodeType: 'service', controls: { 'security--auth': control } }] });
+        const drop = () => {
+            const data: Record<string, string> = { 'application/standard-node-id': 'gw', 'application/standard-node-source': '{}' };
+            act(() => flow.onDrop({ preventDefault: () => undefined, stopPropagation: () => undefined, clientX: 0, clientY: 0, dataTransfer: { getData: (k: string) => data[k] ?? '' } }));
+            act(() => vi.advanceTimersByTime(1000));
+        };
+
+        drop();
+        reply();
+        drop();
+
+        expect(shown()).toEqual([required, required]);
+        expect(asked()).toBe(1);
+        // The next edit writes them
+        deleteDrawings(['other']);
+        act(() => vi.advanceTimersByTime(1000));
+        const saved = lastSave().nodes.flatMap((n: any) => n.controls ? [n.controls['security--auth'].requirements[0].config] : []);
+        expect(saved).toEqual([required, required]);
+    });
+
+    it('fills a file that is opened later, and does not write it', () => {
+        openAndWait({ nodes: [controlled('svc')], relationships: [] });
+        reply();
+        act(() => root.unmount());
+
+        openAndWait({ nodes: [controlled('db'), node('other')], relationships: [] });
+
+        expect(shown()).toEqual([required]);
+        expect(asked()).toBe(0);
+        deleteDrawings(['other']);
+        act(() => vi.advanceTimersByTime(1000));
+        expect(lastSave().nodes).toEqual([controlled('db')]);
+    });
+});

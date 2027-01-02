@@ -21,6 +21,7 @@ import ReactFlow, {
 } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { useCanvasStore, refuseEdit } from './stores/canvas-store';
+import type { ParsedRequirement } from '../extension/services/requirement-parser';
 import {
     initBridge,
     setModelUpdateCallback,
@@ -107,7 +108,7 @@ import {
     type ControlEntry,
     enrichControlWithRequirement,
     getRequirementUrl,
-    needsEnrichment,
+    getResolvedRequirement,
     requirementCacheKey,
 } from './panels/control-metadata';
 import { isControlRef, isLocalControlPath } from '../extension/services/control-curie';
@@ -333,7 +334,7 @@ function CanvasApp() {
     // --- Control enrichment (webview-driven) ---
     // Resolve each control's requirement into canvas state and seed base identity
     // constants. Local refs always re-resolve (the file may have changed); Hub refs
-    // only when not yet resolved. All updates are guarded by
+    // only when not yet resolved, and then from canvas state. All updates are guarded by
     // the load generation so stale resolves from a prior document are discarded.
     const updateNodeControl = useCallback((nodeId: string, ckey: string, enrich: (c: ControlEntry) => ControlEntry) => {
         setNodes((nds) => updateInstances(nds, nodeId, (n) => {
@@ -363,7 +364,16 @@ function CanvasApp() {
             const ref = getRequirementUrl(ctrl);
             if (!ref || !isControlRef(ref)) continue;
             const local = isLocalControlPath(ref);
-            if (!needsEnrichment(ctrl, useCanvasStore.getState().resolvedRequirements) && !local) continue;
+            const fill = (parsed: ParsedRequirement) => {
+                apply(ckey, (c) => enrichControlWithRequirement(c, parsed));
+                const controls = unedited?.() as Record<string, ControlEntry> | undefined;
+                if (controls?.[ckey]) controls[ckey] = enrichControlWithRequirement(controls[ckey], parsed);
+            };
+            const known = getResolvedRequirement(ctrl, useCanvasStore.getState().resolvedRequirements);
+            if (known?.schema && !local) {
+                fill(known);
+                continue;
+            }
             requestControlResolve(ref, (result) => {
                 if (generation !== loadGeneration.current) {
                     console.warn(`[CALM] Control resolve for ${ref} discarded: generation ${generation} !== ${loadGeneration.current}`);
@@ -375,9 +385,7 @@ function CanvasApp() {
                 }
                 console.log(`[CALM] Control resolved for ${ref}: ${Object.keys(result.parsed.properties).length} properties`);
                 useCanvasStore.getState().setResolvedRequirement(requirementCacheKey(ref, ctrl.hubIdentity), result.parsed);
-                apply(ckey, (c) => enrichControlWithRequirement(c, result.parsed));
-                const controls = unedited?.() as Record<string, ControlEntry> | undefined;
-                if (controls?.[ckey]) controls[ckey] = enrichControlWithRequirement(controls[ckey], result.parsed);
+                fill(result.parsed);
             }, ctrl.hubIdentity);
         }
     }, []);
