@@ -5,8 +5,37 @@ import { isObject } from '../transforms/json-text';
 import { findStandardNode as findCataloguedStandard } from '../../extension/services/standard-identity';
 import type { StandardNodeDef } from '../../core/asset-types';
 import { definitionLink, hubReference, isLocalDefinition, splitReference } from '../../core/definition-link';
+import { alternativesOf, choicesOf, partsOf, standardRefs } from '../../core/pattern-standards';
+import { idsIn } from '../../core/ids';
+import { withoutTemplateKeys } from '../transforms/template-metadata';
+import { migrateNodeStyle } from '../utils/standard-node-style';
+import { newInterfaceIds } from '../transforms/canvas-edits';
 
-export function instantiateFromPattern(schema: unknown, standardNodes?: StandardNodeDef[], patternId = ''): any {
+/** A Standard that a pattern names with `$ref`, as the host read it. */
+export interface PatternStandard {
+    /** The `default` of the Standard. */
+    node: Record<string, unknown>;
+    definitionId: string;
+}
+
+/** Why the pattern is not applied. The message is for the user. */
+export class PatternRefusal extends Error {}
+
+/** A node of the pattern needs a Standard that could not be read. */
+export class UnreadStandardError extends PatternRefusal {
+    constructor() {
+        super('a Standard that the pattern names could not be read. Connect to the CALM Hub that has it');
+    }
+}
+
+export interface PatternOptions {
+    /** The Standards that could be read, by the `$ref` that names them. */
+    standards?: ReadonlyMap<string, PatternStandard>;
+    /** The document that the pattern is applied to. It keeps the nodes that it has. */
+    document?: { nodes?: unknown };
+}
+
+export function instantiateFromPattern(schema: unknown, standardNodes?: StandardNodeDef[], patternId = '', options: PatternOptions = {}): any {
     const p = schema as any;
     // An ID that the pattern does not fix comes from the item's place in it. To apply the pattern
     // again then gives the same ID, so the item is not added twice.
@@ -19,9 +48,11 @@ export function instantiateFromPattern(schema: unknown, standardNodes?: Standard
         return id;
     };
 
+    // Nodes whose interfaces come from a Standard, which two nodes can share
+    const fromStandard: StandardInterfaces[] = [];
     const nodes = (p?.properties?.nodes?.prefixItems ?? [])
         .map((entry: any, index: number) => {
-            const n = firstBuildable(entry);
+            const { node: n, standard } = buildNode(entry, options.standards);
             if (!n) return n;
             if (isUnfixed(n['unique-id'])) n['unique-id'] = open('node', newId('node', index));
             if (Array.isArray(n.interfaces)) {
@@ -30,6 +61,8 @@ export function instantiateFromPattern(schema: unknown, standardNodes?: Standard
                     ? { ...iface, 'unique-id': open('interface', `${newId('node', index)}-interface-${i + 1}`) }
                     : iface));
             }
+            // After the open IDs, which the interfaces must keep
+            if (standard) fromStandard.push({ node: n, ...standard, interfaces: n.interfaces });
             return n;
         })
         .filter(Boolean)
@@ -45,6 +78,11 @@ export function instantiateFromPattern(schema: unknown, standardNodes?: Standard
         }
     }
 
+    const { renamed, unknown } = separateInterfaceIds(nodes, fromStandard, options.document);
+
+    const documentRelationships = (options.document as { relationships?: unknown } | undefined)?.relationships;
+    const kept = new Set<unknown>((Array.isArray(documentRelationships) ? documentRelationships : []).map((r: any) => r?.['unique-id']));
+
     const built = new Set<string>(nodes.map((n: any) => n['unique-id']));
     const openNode = only(opened.node);
     const openInterface = only(opened.interface);
@@ -55,8 +93,14 @@ export function instantiateFromPattern(schema: unknown, standardNodes?: Standard
             if (!r) return r;
             if (isUnfixed(r['unique-id'])) r['unique-id'] = open('relationship', newId('relationship', index));
             if (isObject(r['relationship-type'])) {
+                // A relationship that the document has stays as it is there
+                const added = !kept.has(r['unique-id']);
                 r['relationship-type'] = Object.fromEntries(Object.entries(r['relationship-type'])
-                    .map(([type, body]) => [type, withReferences(body, openNode, openInterface)]));
+                    .map(([type, body]) => {
+                        const filledBody = withReferences(body, openNode, openInterface);
+                        if (added) requireKnownInterfaces(filledBody, unknown);
+                        return [type, withRenamedInterfaces(filledBody, renamed)];
+                    }));
             }
             return r;
         })
@@ -82,6 +126,223 @@ export function instantiateFromPattern(schema: unknown, standardNodes?: Standard
         }));
 
     return { nodes, relationships, ...(flows.length > 0 ? { flows } : {}) };
+}
+
+/** What a node got from a Standard: its interfaces, and the interface IDs that the pattern itself fixes. */
+interface FromStandard {
+    interfaces: any[];
+    fixedIds: Set<unknown>;
+}
+type StandardInterfaces = FromStandard & { node: any };
+
+/**
+ * The node of one position. Where a Standard is named, its `default` is the node, and the values that
+ * the pattern fixes are put on it.
+ */
+function buildNode(entry: unknown, standards?: PatternOptions['standards']): { node: any; standard?: FromStandard } {
+    let refusal: PatternRefusal | undefined;
+    const choices = choicesOf(entry).map((layers) => ({ allOf: layers }));
+    for (const declaration of choices) {
+        const refs = [...new Set(standardRefs(declaration))];
+        // The declarations that apply together: a value that one fixes stays, where another only types it
+        const merged = partsOf(declaration).reduce(mergeSchemas, {}) as { properties?: Record<string, any> };
+        if (refs.length === 0) {
+            const node = instantiate(merged);
+            if (node) return { node };
+            continue;
+        }
+        const read = refs.map((ref) => standards?.get(ref));
+        if (!read.every((standard) => !!standard)) {
+            refusal ??= new UnreadStandardError();
+            continue;
+        }
+        const defaults = read.map((standard) => {
+            const node = structuredClone(standard!.node) as any;
+            node.metadata = migrateNodeStyle(withoutTemplateKeys(node.metadata));
+            return node;
+        });
+        if (new Set(defaults.map((node) => node['node-type']).filter(Boolean)).size > 1) {
+            refusal ??= new PatternRefusal('the Standards that the pattern names for one node have different node types');
+            continue;
+        }
+        const { 'unique-id': _id, 'definition-id': _definition, ...base } = defaults.reduce(combine) as any;
+        if (base.metadata === undefined) delete base.metadata;
+        const { 'definition-id': definition, ...properties }: Record<string, any> = merged.properties ?? {};
+        const node: any = overlay(base, { properties });
+        node['definition-id'] = definition?.const ?? definition?.default ?? read[0]!.definitionId;
+        // A control that the pattern fixes whole does not remove the others of the Standard
+        if (isObject(base.controls) && isObject(node.controls)) node.controls = { ...base.controls, ...node.controls };
+        const fixedIds = new Set<unknown>((properties.interfaces?.prefixItems ?? []).map(fixedId).filter(Boolean));
+        return { node, standard: Array.isArray(node.interfaces) ? { interfaces: node.interfaces, fixedIds } : undefined };
+    }
+    if (refusal) throw refusal;
+    return { node: null };
+}
+
+const own = (value: object, key: string): unknown => (Object.prototype.hasOwnProperty.call(value, key) ? (value as any)[key] : undefined);
+
+const keysOf = (a: object, b: object) => [...new Set([...Object.keys(a), ...Object.keys(b)])];
+
+/** Two schemas that both apply, as one. Properties and positions of both are kept. */
+function mergeSchemas(a: any, b: any): any {
+    if (!isObject(a)) return b;
+    if (!isObject(b)) return a;
+    return Object.fromEntries(keysOf(a, b).map((key) => {
+        const first: any = own(a, key);
+        const second: any = own(b, key);
+        if (second === undefined) return [key, first];
+        if (key === 'properties' && isObject(first) && isObject(second)) {
+            return [key, Object.fromEntries(keysOf(first, second).map((name) => [name, mergeSchemas(own(first, name), own(second, name))]))];
+        }
+        if (key === 'prefixItems' && Array.isArray(first) && Array.isArray(second)) {
+            const length = Math.max(first.length, second.length);
+            return [key, Array.from({ length }, (_, i) => mergeSchemas(first[i], second[i]))];
+        }
+        return [key, second];
+    }));
+}
+
+/** Items of two lists that are one item: an interface, a requirement, or an equal value. */
+function isSameItem(a: unknown, b: unknown): boolean {
+    for (const key of ['unique-id', 'requirement-url']) {
+        if (isObject(a) && isObject(b) && typeof a[key] === 'string' && a[key] === b[key]) return true;
+    }
+    return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** The defaults of two Standards as one node. Where both give a value, the first one's stays. */
+function combine(a: unknown, b: unknown, key?: string | number): unknown {
+    if (a === undefined) return b;
+    if (b === undefined) return a;
+    // `metadata` can be an object in one Standard and a list in the other
+    if ((Array.isArray(a) && Array.isArray(b)) || (key === 'metadata' && (Array.isArray(a) || Array.isArray(b)))) {
+        const result: unknown[] = [a].flat();
+        for (const item of [b].flat()) {
+            const at = result.findIndex((existing) => isSameItem(existing, item));
+            if (at < 0) result.push(item);
+            else result[at] = combine(result[at], item);
+        }
+        return result;
+    }
+    if (!isObject(a) || !isObject(b)) return a;
+    // A requirement takes `config` or `config-url`, not both
+    const requirement = 'requirement-url' in a;
+    const other = requirement && 'config' in a ? 'config-url' : requirement && 'config-url' in a ? 'config' : undefined;
+    return Object.fromEntries(keysOf(a, b).filter((name) => name !== other)
+        .map((name) => [name, combine(own(a, name), own(b, name), name)]));
+}
+
+const fixedId = (schema: any): unknown => schema?.properties?.['unique-id']?.const;
+
+/**
+ * `base` with the values that `schema` fixes. A value that the schema only types stays as it is, and
+ * one that `base` does not have gets a placeholder.
+ */
+function overlay(base: any, schema: any): unknown {
+    if (schema.const !== undefined) return schema.const;
+    if (schema.default !== undefined) return schema.default;
+    if (schema.properties && (base === undefined || isObject(base))) {
+        const result: Record<string, unknown> = { ...(base as Record<string, unknown> | undefined) };
+        for (const [key, property] of Object.entries(schema.properties)) {
+            if (!key.startsWith('$') && key !== 'type') result[key] = overlay(result[key], property);
+        }
+        return result;
+    }
+    if (schema.prefixItems && (base === undefined || Array.isArray(base))) {
+        return inPositions((base ?? []) as any[], schema.prefixItems);
+    }
+    return base === undefined ? extractValue(schema) : base;
+}
+
+/**
+ * `list` with an item in each position that the pattern declares, and the other items after them. A
+ * position takes the item with its fixed ID, or, when it fixes none, the item that is there.
+ */
+function inPositions(list: any[], positions: any[]): unknown[] {
+    const used = new Set<number>();
+    const take = (at: number) => {
+        if (at < 0 || at >= list.length) return undefined;
+        used.add(at);
+        return at;
+    };
+    const ids = positions.map(fixedId);
+    const taken = ids.map((id) => (id === undefined ? undefined : take(list.findIndex((item) => item?.['unique-id'] === id))));
+    ids.forEach((id, index) => {
+        if (id !== undefined) return;
+        taken[index] = take(used.has(index) ? list.findIndex((_, i) => !used.has(i)) : index);
+    });
+    return [
+        ...positions.map((position, index) => overlay(taken[index] === undefined ? undefined : list[taken[index]!], position)),
+        ...list.filter((_, index) => !used.has(index)),
+    ];
+}
+
+/**
+ * Gives the interfaces that come from a Standard IDs that no other item has, and returns the new IDs
+ * by node. A node that the document has keeps its own interfaces, which the new IDs then name. An
+ * interface is one of them only by its ID: that of the Standard, or the one that the canvas gives a copy.
+ * `unknown` has, by node, those that the node of the document does not have.
+ */
+function separateInterfaceIds(nodes: any[], fromStandard: StandardInterfaces[], document?: PatternOptions['document']) {
+    const existing = new Map<unknown, any>((Array.isArray(document?.nodes) ? document.nodes : []).map((n: any) => [n?.['unique-id'], n]));
+    const taken = document ? idsIn(document) : new Set<string>();
+    const own = new Map(fromStandard.map((item) => [item.node, item]));
+    for (const node of nodes) {
+        taken.add(node['unique-id']);
+        for (const iface of Array.isArray(node.interfaces) ? node.interfaces : []) {
+            const from = own.get(node);
+            if (!from || from.fixedIds.has(iface?.['unique-id'])) taken.add(iface?.['unique-id']);
+        }
+    }
+    const renamed = new Map<string, Map<string, string>>();
+    const unknown = new Map<string, Set<unknown>>();
+    for (const { node, interfaces, fixedIds } of fromStandard) {
+        const kept = existing.get(node['unique-id']);
+        let after: any[];
+        if (kept) {
+            const list: any[] = Array.isArray(kept.interfaces) ? kept.interfaces : [];
+            const others = new Set(taken);
+            for (const iface of list) others.delete(iface?.['unique-id']);
+            const withId = (id: unknown) => list.find((other) => other?.['unique-id'] === id);
+            // The IDs that the canvas gave the copies, made together as when the node was added
+            const copies: any[] = newInterfaceIds(interfaces, node['unique-id'], others, true);
+            after = interfaces.map((iface, i) => {
+                const found = withId(copies[i]?.['unique-id']) ?? withId(iface?.['unique-id']);
+                if (!found) unknown.set(node['unique-id'], (unknown.get(node['unique-id']) ?? new Set()).add(iface?.['unique-id']));
+                return found ?? iface;
+            });
+        } else {
+            after = interfaces.map((iface) => (fixedIds.has(iface?.['unique-id'])
+                ? iface
+                : newInterfaceIds([iface], node['unique-id'], taken, true)[0]));
+        }
+        node.interfaces = after;
+        const changes = interfaces.flatMap((iface, i): [string, string][] =>
+            (iface?.['unique-id'] === after[i]?.['unique-id'] ? [] : [[iface?.['unique-id'], after[i]?.['unique-id']]]));
+        if (changes.length) renamed.set(node['unique-id'], new Map(changes));
+    }
+    return { renamed, unknown };
+}
+
+/** Refuses a relationship end that names an interface which the node of the document does not have. */
+function requireKnownInterfaces(body: unknown, unknown: Map<string, Set<unknown>>): void {
+    if (!isObject(body)) return;
+    for (const end of [body.source, body.destination]) {
+        if (!isObject(end) || !Array.isArray(end.interfaces)) continue;
+        const id = end.interfaces.find((item) => unknown.get(end.node as string)?.has(item));
+        if (id !== undefined) {
+            throw new PatternRefusal(`a connection of the pattern uses the interface "${String(id)}" of the node "${String(end.node)}", and that node has no such interface. Add an interface with that ID to the node, then apply the pattern again`);
+        }
+    }
+}
+
+/** The body of a relationship type, where an end names an interface that got a new ID. */
+function withRenamedInterfaces(body: unknown, renamed: Map<string, Map<string, string>>): unknown {
+    const end = (value: unknown) => {
+        const ids = isObject(value) ? renamed.get(value.node as string) : undefined;
+        return ids ? withFields(value, { interfaces: (list) => (Array.isArray(list) ? list.map((id) => ids.get(id) ?? id) : list) }) : value;
+    };
+    return withFields(body, { source: end, destination: end });
 }
 
 /**
@@ -139,12 +400,6 @@ function withReferences(body: unknown, nodeId: string | undefined, interfaceId: 
 function firstBuildable(entry: any, prefer?: (built: any) => boolean): any {
     const candidates = alternativesOf(entry).map(instantiate).filter(Boolean);
     return (prefer && candidates.find(prefer)) || candidates[0] || null;
-}
-
-/** Every leaf declaration an entry offers, flattening nested `oneOf`/`anyOf`. */
-function alternativesOf(schema: any): any[] {
-    const alternatives = schema?.oneOf?.length ? schema.oneOf : schema?.anyOf?.length ? schema.anyOf : null;
-    return alternatives ? alternatives.flatMap(alternativesOf) : [schema];
 }
 
 function instantiate(schema: any): any {

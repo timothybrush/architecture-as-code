@@ -34,6 +34,23 @@ Both actions record the pattern in `metadata.patterns`. They do not check the pa
 calm validate -p my.pattern.json -a my.architecture.json
 ```
 
+## Nodes that a pattern takes from a Standard
+
+A node position of a pattern can name a node Standard on CALM Hub with `$ref`:
+
+```json
+{
+  "allOf": [{ "$ref": "https://hub.example.com/calm/namespaces/acme/standards/payments/versions/1.0.0" }],
+  "properties": { "unique-id": { "const": "payments" } }
+}
+```
+
+The node is a copy of the `default` of the Standard, with the values that the pattern fixes with `const` or `default`. Interfaces take the positions that the pattern gives them. The node records the Standard in `definition-id`, as a reference, or as the URL itself for an `/api/calm/` URL. The URL must end in a version and be on the connected CALM Hub. If the canvas cannot read a Standard that it needs, it does not apply the pattern. A `oneOf` position can offer a choice without a Standard.
+
+An `allOf` can name more than one Standard. The node then combines their defaults, including their lists. Where two give a value for the same property, the first one's stays, and `definition-id` names the first. The canvas does not apply the pattern if their node types differ.
+
+If your architecture already has a node that the pattern takes from a Standard, that node must have each interface that a new connection uses. If one is missing, the canvas does not apply the pattern, and says which.
+
 ## Make a pattern
 
 Select **⋮ → Export as Pattern** and give a name. The pattern goes into `patterns/`, in a file named after it. A long name is cut to the 255 bytes that a file name can have, and the pattern's title keeps the whole name. It does not include colours, line styles or links to workspace node files. A `definition-id` that names a CALM Hub Standard stays. If the file cannot be written, an error message says why.
